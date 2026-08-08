@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Recon API</title>
+<style>
+  :root{
+    --bg:#0B0E11; --panel:#12161B; --panel2:#181D24; --border:#242B33;
+    --text:#E7EAEE; --text-dim:#8B95A1; --accent:#3DDC97; --accent-dim:#1F5E44;
+    --mono:'SF Mono','Consolas',monospace;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,'Segoe UI',Tahoma,Arial,sans-serif; padding:32px 20px;}
+  .wrap{max-width:900px; margin:0 auto;}
+  h1{font-size:22px; font-weight:600; margin:0 0 4px;}
+  p.sub{color:var(--text-dim); font-size:13px; margin:0 0 24px;}
+  .layout{display:grid; grid-template-columns:280px 1fr; gap:16px;}
+  @media (max-width:700px){ .layout{grid-template-columns:1fr;} }
+  .card{background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px;}
+  .input-row{display:flex; gap:8px; margin-bottom:12px;}
+  input[type=text]{flex:1; background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:9px 12px; border-radius:8px; font-family:var(--mono); font-size:13px; direction:ltr; text-align:left;}
+  input[type=text]:focus{outline:none; border-color:var(--accent);}
+  button{background:var(--accent); color:#04140D; border:none; padding:9px 16px; border-radius:8px; font-weight:600; cursor:pointer; font-size:13px;}
+  button:disabled{opacity:.5; cursor:default;}
+  button.ghost{background:transparent; border:1px solid var(--border); color:var(--text-dim);}
+  .target-list{display:flex; flex-direction:column; gap:6px; max-height:60vh; overflow-y:auto;}
+  .target-item{padding:10px 12px; border-radius:8px; cursor:pointer; border:1px solid transparent; font-family:var(--mono); font-size:13px; direction:ltr; text-align:left;}
+  .target-item:hover{background:var(--panel2);}
+  .target-item.active{border-color:var(--accent); background:var(--panel2);}
+  .target-domain{font-weight:600;}
+  .target-meta{color:var(--text-dim); font-size:11px; margin-top:2px;}
+  .status-badge{font-size:10px; padding:1px 7px; border-radius:6px; margin-left:6px;}
+  .status-running,.status-queued{background:#3a3315; color:#e8c547;}
+  .status-done{background:var(--accent-dim); color:var(--accent);}
+  .status-idle{background:var(--panel2); color:var(--text-dim);}
+  .empty{color:var(--text-dim); font-size:13px; padding:20px; text-align:center;}
+  .cat-block{margin-bottom:16px;}
+  .cat-title{font-size:12px; color:var(--accent); font-family:var(--mono); margin-bottom:6px; text-transform:uppercase; letter-spacing:.5px;}
+  .cat-count{color:var(--text-dim); font-weight:400;}
+  .result-row{display:flex; justify-content:space-between; padding:6px 10px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:12.5px; direction:ltr; text-align:left;}
+  .result-row:last-child{border-bottom:none;}
+  .tool-tag{color:var(--text-dim); font-size:11px;}
+  .results-box{background:var(--panel2); border-radius:8px; max-height:220px; overflow-y:auto;}
+  .cat-checks{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;}
+  .cat-check{font-size:11px; color:var(--text-dim); display:flex; align-items:center; gap:4px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Recon API</h1>
+  <p class="sub">تشغيل حقيقي للأدوات — كل تارجت بيتحفظ منظم، اضغط عليه تشوف كل حاجة اتجمعت عنه قبل كده.</p>
+
+  <div class="card" style="margin-bottom:16px;">
+    <div class="input-row">
+      <input type="text" id="domainInput" placeholder="example.com">
+      <button id="scanBtn">تشغيل سكان</button>
+    </div>
+    <div class="cat-checks" id="catChecks"></div>
+  </div>
+
+  <div class="layout">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <span style="font-size:13px; color:var(--text-dim);">Targets</span>
+        <button class="ghost" id="refreshBtn" style="padding:4px 10px; font-size:11px;">تحديث</button>
+      </div>
+      <div class="target-list" id="targetList"><div class="empty">لسه معملتش سكان</div></div>
+    </div>
+
+    <div class="card" id="detailCard">
+      <div class="empty">اختار تارجت من الشمال عشان تشوف النتايج بتاعته</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '/api';
+let activeDomain = null;
+let pollTimer = null;
+
+const CATEGORIES = ['subdomains','urls','domains','ips','dns-enum','reverse-dns','cert-transparency','live-hosts','osint','asn','port-scan'];
+const catChecks = document.getElementById('catChecks');
+CATEGORIES.forEach((c,i)=>{
+  const wrap = document.createElement('label');
+  wrap.className = 'cat-check';
+  wrap.innerHTML = `<input type="checkbox" value="${c}" ${i<2?'checked':''}> ${c}`;
+  catChecks.appendChild(wrap);
+});
+
+function selectedCategories(){
+  return Array.from(catChecks.querySelectorAll('input:checked')).map(i=>i.value);
+}
+
+async function api(path, opts={}){
+  const res = await fetch(API+path, {headers:{'Content-Type':'application/json'}, ...opts});
+  if(!res.ok){ const err = await res.json().catch(()=>({detail:res.statusText})); throw new Error(err.detail || 'request failed'); }
+  return res.json();
+}
+
+function fmtTime(ts){
+  if(!ts) return '—';
+  return new Date(ts*1000).toLocaleString('ar-EG');
+}
+
+async function loadTargets(){
+  const targets = await api('/targets');
+  const list = document.getElementById('targetList');
+  if(targets.length===0){ list.innerHTML = '<div class="empty">لسه معملتش سكان</div>'; return; }
+  list.innerHTML = '';
+  targets.forEach(t=>{
+    const el = document.createElement('div');
+    el.className = 'target-item' + (t.domain===activeDomain ? ' active' : '');
+    el.innerHTML = `
+      <div class="target-domain">${t.domain}<span class="status-badge status-${t.status}">${t.status}</span></div>
+      <div class="target-meta">${t.total_results} result(s) · آخر سكان: ${fmtTime(t.last_scanned_at)}</div>
+    `;
+    el.addEventListener('click', ()=> selectTarget(t.domain));
+    list.appendChild(el);
+  });
+}
+
+async function selectTarget(domain){
+  activeDomain = domain;
+  await loadTargets();
+  const detail = document.getElementById('detailCard');
+  detail.innerHTML = '<div class="empty">جاري التحميل...</div>';
+  try{
+    const data = await api('/targets/'+encodeURIComponent(domain));
+    renderDetail(data);
+    if(data.status==='running' || data.status==='queued'){
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(()=> selectTarget(domain), 3000);
+    }
+  }catch(e){
+    detail.innerHTML = `<div class="empty">${e.message}</div>`;
+  }
+}
+
+function renderDetail(data){
+  const detail = document.getElementById('detailCard');
+  const cats = Object.keys(data.categories);
+  if(cats.length===0){
+    detail.innerHTML = `<div class="empty">لسه مفيش نتايج لـ ${data.domain} (status: ${data.status})</div>`;
+    return;
+  }
+  let html = `<div style="margin-bottom:12px; font-family:var(--mono); font-size:13px; direction:ltr; text-align:left;">
+    <strong>${data.domain}</strong> <span class="status-badge status-${data.status}">${data.status}</span>
+  </div>`;
+  cats.forEach(cat=>{
+    const items = data.categories[cat];
+    html += `<div class="cat-block">
+      <div class="cat-title">${cat} <span class="cat-count">(${items.length})</span></div>
+      <div class="results-box">`;
+    items.forEach(it=>{
+      html += `<div class="result-row"><span>${it.value}</span><span class="tool-tag">${it.tool}</span></div>`;
+    });
+    html += `</div></div>`;
+  });
+  detail.innerHTML = html;
+}
+
+document.getElementById('scanBtn').addEventListener('click', async ()=>{
+  const domain = document.getElementById('domainInput').value.trim();
+  if(!domain) return;
+  const categories = selectedCategories();
+  if(categories.length===0){ alert('اختار فئة واحدة على الأقل'); return; }
+  const btn = document.getElementById('scanBtn');
+  btn.disabled = true; btn.textContent = 'جاري البدء...';
+  try{
+    await api('/scan', {method:'POST', body: JSON.stringify({domain, categories})});
+    await selectTarget(domain);
+  }catch(e){
+    alert(e.message);
+  }
+  btn.disabled = false; btn.textContent = 'تشغيل سكان';
+});
+
+document.getElementById('refreshBtn').addEventListener('click', loadTargets);
+
+loadTargets();
+</script>
+</body>
+</html>
